@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Addresses are already unique; they only need their aligned low bits spread.
 #[derive(Default, Clone, Copy)]
@@ -37,10 +38,63 @@ pub fn mix(n: u64) -> u64 {
 pub type AddressMap<V> = HashMap<usize, V, BuildHasherDefault<AddressHasher>>;
 pub type AddressSet = HashSet<usize, BuildHasherDefault<AddressHasher>>;
 
+/// Bits in an [`AddressFilter`]: few enough addresses share one that a
+/// filter with thousands in it still says no to almost every other address.
+const FILTER_WORDS: usize = 1 << 14;
+
+/// Addresses a locked map holds, answered without its lock where the answer
+/// is no: an address never inserted almost always finds its bit clear. A
+/// removed address keeps its bit, so a yes still needs the map.
+pub struct AddressFilter([AtomicU64; FILTER_WORDS]);
+
+impl AddressFilter {
+    pub const fn new() -> Self {
+        Self([const { AtomicU64::new(0) }; FILTER_WORDS])
+    }
+
+    fn bit(address: usize) -> (usize, u64) {
+        let hash = mix(address as u64);
+        ((hash >> 6) as usize % FILTER_WORDS, 1 << (hash & 63))
+    }
+
+    /// Call before the address goes into the map, so a reader that finds it
+    /// there could also have found its bit.
+    pub fn insert(&self, address: usize) {
+        let (word, bit) = Self::bit(address);
+        self.0[word].fetch_or(bit, Ordering::Release);
+    }
+
+    pub fn may_contain(&self, address: usize) -> bool {
+        let (word, bit) = Self::bit(address);
+        self.0[word].load(Ordering::Acquire) & bit != 0
+    }
+}
+
+impl Default for AddressFilter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn a_filter_keeps_what_was_inserted_and_refuses_most_else() {
+        let filter = AddressFilter::new();
+        let inserted: Vec<usize> = (0..4096).map(|i| 0x1_0000_0000 + i * 48).collect();
+        for &address in &inserted {
+            filter.insert(address);
+        }
+        assert!(inserted.iter().all(|&address| filter.may_contain(address)));
+        let others = (0..100_000)
+            .map(|i| 0x7f00_0000_0000 + i * 16)
+            .filter(|&address| filter.may_contain(address))
+            .count();
+        assert!(others < 1_000, "{others} of 100000 other addresses passed");
+    }
 
     #[test]
     fn aligned_addresses_spread() {
