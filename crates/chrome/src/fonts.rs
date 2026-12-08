@@ -406,14 +406,16 @@ impl<T> FaceCache<T> {
     }
 
     fn get(&mut self, path: &str, index: u32) -> Option<Arc<T>> {
+        // Used faces move to the back, so the one asked for is usually there.
         let position = self
             .entries
             .iter()
-            .position(|(key, _, _)| key.0 == path && key.1 == index)?;
-        let entry = self.entries.remove(position)?;
-        let face = Arc::clone(&entry.1);
-        self.entries.push_back(entry);
-        Some(face)
+            .rposition(|(key, _, _)| key.1 == index && key.0 == path)?;
+        if position + 1 < self.entries.len() {
+            let entry = self.entries.remove(position)?;
+            self.entries.push_back(entry);
+        }
+        self.entries.back().map(|entry| Arc::clone(&entry.1))
     }
 
     fn insert(&mut self, key: FaceKey, face: Arc<T>, bytes: usize) {
