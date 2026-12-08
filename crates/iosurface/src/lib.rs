@@ -907,6 +907,41 @@ pub struct Snapshot {
     bytes: Arc<[u8]>,
 }
 
+/// Bytes compared at once while looking for the first or last changed pixel.
+const COMPARED_BLOCK: usize = 32;
+
+/// The first and one past the last pixel of `new` that differ from `old`.
+fn changed_columns(new: &[u8], old: &[u8]) -> Option<(usize, usize)> {
+    let blocks = || {
+        new.as_chunks::<COMPARED_BLOCK>()
+            .0
+            .iter()
+            .zip(old.as_chunks::<COMPARED_BLOCK>().0)
+    };
+    // The pixels past the last whole block are one more, shorter block.
+    let tail = new.len() / COMPARED_BLOCK;
+    let differing = |block: usize| {
+        let at = block * COMPARED_BLOCK..((block + 1) * COMPARED_BLOCK).min(new.len());
+        new[at.clone()]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(old[at].as_chunks::<4>().0)
+            .map(|(new, old)| new != old)
+    };
+    let pixel = |block: usize| block * COMPARED_BLOCK / 4;
+    let first = blocks().position(|(new, old)| new != old).unwrap_or(tail);
+    let first = pixel(first) + differing(first).position(|differs| differs)?;
+    let last = match differing(tail).rposition(|differs| differs) {
+        Some(last) => pixel(tail) + last,
+        None => {
+            let block = blocks().rposition(|(new, old)| new != old)?;
+            pixel(block) + differing(block).rposition(|differs| differs)?
+        }
+    };
+    Some((first, last + 1))
+}
+
 impl Snapshot {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
@@ -943,16 +978,11 @@ impl Snapshot {
         };
         for y in 0..rows {
             let row = y * self.width * 4..(y + 1) * self.width * 4;
-            if self.bytes[row.clone()] == other.bytes[row.clone()] {
-                continue;
-            }
-            let pixels = self.bytes[row.clone()].as_chunks::<4>().0;
-            let mut differs = pixels.iter().zip(other.bytes[row].as_chunks::<4>().0);
-            let Some(first) = differs.clone().position(|(new, old)| new != old) else {
+            let Some((first, end)) = changed_columns(&self.bytes[row.clone()], &other.bytes[row])
+            else {
                 continue;
             };
-            let last = differs.rposition(|(new, old)| new != old).unwrap_or(first);
-            (left, right) = (left.min(first), right.max(last + 1));
+            (left, right) = (left.min(first), right.max(end));
             (top, bottom) = (top.min(y), y + 1);
         }
         Some(match bottom {

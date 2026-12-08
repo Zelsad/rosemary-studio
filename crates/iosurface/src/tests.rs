@@ -205,6 +205,36 @@ fn publish_pixels(surface: CFTypeRef, value: u8) {
 }
 
 #[test]
+fn changed_rect_bounds_the_pixels_that_differ() {
+    // 37 pixels: whole compared blocks and a tail of 5 pixels in each row.
+    let surface = bgra(37, 5);
+    let set = |changes: &[(usize, usize)]| unsafe {
+        assert_eq!(IOSurfaceLock(surface, 0, std::ptr::null_mut()), SUCCESS);
+        let p = pixels(surface).unwrap();
+        for &(x, y) in changes {
+            *(p.data.add(y * p.bytes_per_row + x * 4 + 1) as *mut u8) ^= 0x80;
+        }
+        assert_eq!(IOSurfaceUnlock(surface, 0, std::ptr::null_mut()), SUCCESS);
+    };
+    publish_pixels(surface, 1);
+    let mut before = unsafe { snapshot(surface, None).unwrap() };
+    for (changes, expected) in [
+        (&[(0, 0)][..], (0, 0, 1, 1)),
+        (&[(36, 4)], (36, 4, 1, 1)),
+        (&[(7, 1), (31, 1), (32, 3)], (7, 1, 26, 3)),
+        (&[(33, 2), (35, 2)], (33, 2, 3, 1)),
+        (&[(2, 0), (36, 0), (8, 4)], (2, 0, 35, 5)),
+    ] {
+        set(changes);
+        let after = unsafe { snapshot_revalidated(surface, Some(&before)).unwrap() };
+        assert_eq!(after.changed_rect(&before), Some(expected));
+        before = after;
+    }
+    assert_eq!(before.changed_rect(&before), Some((0, 0, 0, 0)));
+    unsafe { corefoundation::api::CFRelease(surface) };
+}
+
+#[test]
 fn snapshots_own_visible_bytes_and_detect_reused_surfaces() {
     let a = bgra(2, 2);
     let b = bgra(2, 2);
