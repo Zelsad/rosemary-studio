@@ -39,6 +39,12 @@ pub mod uuid;
 
 /// Install the classes this crate owns. Idempotent.
 pub fn bootstrap() {
+    // Called on the way into many CF functions. Not a Once: registering these
+    // classes calls back in here.
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     objc::bootstrap();
     string::class();
     string::constant_class();
@@ -56,6 +62,7 @@ pub fn bootstrap() {
     // FIXME (ACCURACY): this tree's own CF type classes descend from `NSObject`
     // directly rather than from it.
     base::abstract_class(c"__NSCFType", None);
+    DONE.store(true, std::sync::atomic::Ordering::Release);
 }
 
 exports::exports! {
